@@ -15,7 +15,6 @@ function CodeBlock({ language, children }) {
     try {
       await navigator.clipboard.writeText(code);
       setCopied(true);
-
       setTimeout(() => setCopied(false), 1500);
     } catch (error) {
       console.error("Unable to copy code:", error);
@@ -26,7 +25,6 @@ function CodeBlock({ language, children }) {
     <div className="code-block-wrapper">
       <div className="code-block-header">
         <span>{language || "code"}</span>
-
         <button
           type="button"
           className="copy-code-button"
@@ -51,6 +49,27 @@ function CodeBlock({ language, children }) {
       >
         {code}
       </SyntaxHighlighter>
+    </div>
+  );
+}
+
+// Display an attachment inside a chat message
+function MessageAttachment({ attachment }) {
+  if (!attachment) return null;
+
+  return (
+    <div className="uploaded-document">
+      <span className="pdf-icon">PDF</span>
+
+      <div className="pdf-details">
+        <span className="pdf-filename">
+          {attachment.filename}
+        </span>
+
+        <span className="pdf-pages">
+          {attachment.pages} pages · Attached
+        </span>
+      </div>
     </div>
   );
 }
@@ -81,8 +100,14 @@ function App() {
   const [lastFailedMessage, setLastFailedMessage] = useState("");
   const [copiedMessageId, setCopiedMessageId] = useState(null);
 
-  // Input reference for automatic focus
+  // Attachment states
+  const [uploadedDocument, setUploadedDocument] = useState(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+
+  // References
   const inputRef = useRef(null);
+  const fileInputRef = useRef(null);
 
   // Focus input when AI finishes responding
   useEffect(() => {
@@ -134,7 +159,10 @@ function App() {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            messages: chatMessages,
+            messages: chatMessages.map((msg) => ({
+              role: msg.role,
+              content: msg.content || "",
+            })),
           }),
         }
       );
@@ -175,31 +203,119 @@ function App() {
     }
   };
 
+  // Upload a PDF document
+  const handleFileUpload = async (event) => {
+    const file = event.target.files?.[0];
+
+    if (!file) return;
+
+    setUploadError("");
+
+    if (
+      file.type !== "application/pdf" &&
+      !file.name.toLowerCase().endsWith(".pdf")
+    ) {
+      setUploadError("Please select a PDF file.");
+      event.target.value = "";
+      return;
+    }
+
+    if (file.size > 10 * 1024 * 1024) {
+      setUploadError("PDF size must be 10 MB or less.");
+      event.target.value = "";
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("pdf", file);
+
+    setUploading(true);
+
+    try {
+      const response = await fetch(
+        "http://localhost:5000/upload",
+        {
+          method: "POST",
+          body: formData,
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "File upload failed.");
+      }
+
+      // Verify that backend returned a document ID
+      if (!data.documentId) {
+        throw new Error(
+          "Document ID was not returned by the backend."
+        );
+      }
+
+      // Store document ID instead of the complete PDF text
+      setUploadedDocument({
+        documentId: data.documentId,
+        filename: data.filename,
+        pages: data.pages,
+      });
+
+      console.log("File uploaded successfully:", data.filename);
+      console.log("Document ID:", data.documentId);
+    } catch (error) {
+      console.error("File upload error:", error);
+      setUploadError(error.message);
+    } finally {
+      setUploading(false);
+      event.target.value = "";
+    }
+  };
+
   // Send message to Gemini
   const handleSend = async () => {
     const messageToSend = input.trim();
 
-    if (!messageToSend || loading) return;
+    if (
+      (!messageToSend && !uploadedDocument) ||
+      loading ||
+      uploading
+    ) {
+      return;
+    }
+
+    // Backend requires a non-empty question
+    if (!messageToSend) {
+      setUploadError("Please enter a question about your PDF.");
+      return;
+    }
 
     setLastFailedMessage("");
 
-    // Use existing conversation or create a new ID
     const chatId = activeChatId || crypto.randomUUID();
 
-    // Decide whether this conversation needs an AI title
     const userMessageCount = messages.filter(
       (msg) => msg.role === "user"
     ).length;
 
     const shouldGenerateTitle =
-      !activeConversation || userMessageCount === 1;
+      !activeConversation || userMessageCount === 0;
 
+    // Include document ID in the user message attachment
     const userMessage = {
+      id: crypto.randomUUID(),
       role: "user",
       content: messageToSend,
+      attachment: uploadedDocument
+        ? {
+            documentId: uploadedDocument.documentId,
+            filename: uploadedDocument.filename,
+            pages: uploadedDocument.pages,
+          }
+        : null,
     };
 
     const assistantMessage = {
+      id: crypto.randomUUID(),
       role: "assistant",
       content: "",
     };
@@ -208,7 +324,7 @@ function App() {
       setActiveChatId(chatId);
     }
 
-    // Add user and assistant messages
+    // Add user and assistant messages to conversation
     setConversations((prev) => {
       const existingChat = prev.find(
         (chat) => chat.id === chatId
@@ -232,14 +348,36 @@ function App() {
       return [
         {
           id: chatId,
-          title: messageToSend.slice(0, 40),
+          title:
+            messageToSend.slice(0, 40) ||
+            uploadedDocument?.filename ||
+            "New conversation",
           messages: [userMessage, assistantMessage],
         },
         ...prev,
       ];
     });
 
+    // Find previously attached document in this conversation
+    const previousDocument = [...messages]
+      .reverse()
+      .find((msg) => msg.attachment?.documentId);
+
+    // Use newly uploaded document or reuse previous document
+    const documentId =
+      uploadedDocument?.documentId ||
+      previousDocument?.attachment?.documentId ||
+      "";
+
+    // Prepare chat history
+    const history = messages.map((msg) => ({
+      role: msg.role,
+      content: msg.content || "",
+    }));
+
     setInput("");
+    setUploadedDocument(null);
+    setUploadError("");
     setLoading(true);
 
     try {
@@ -252,7 +390,8 @@ function App() {
           },
           body: JSON.stringify({
             message: messageToSend,
-            history: messages,
+            history,
+            documentId,
           }),
         }
       );
@@ -280,15 +419,13 @@ function App() {
       const decoder = new TextDecoder();
 
       let assistantResponseText = "";
-
-      // Read web search sources from backend response header
       let sources = [];
 
+      // Read web search sources from backend response header
       const sourcesHeader = response.headers.get("X-Chat-Sources");
 
       if (sourcesHeader) {
         try {
-          // Decode Base64 safely, including Unicode characters
           const binary = atob(sourcesHeader);
 
           const bytes = Uint8Array.from(
@@ -304,6 +441,28 @@ function App() {
         }
       }
 
+      // Update the correct assistant message while streaming
+      const updateAssistantMessage = (content, extra = {}) => {
+        setConversations((prev) =>
+          prev.map((chat) =>
+            chat.id === chatId
+              ? {
+                  ...chat,
+                  messages: chat.messages.map((msg) =>
+                    msg.id === assistantMessage.id
+                      ? {
+                          ...msg,
+                          content,
+                          ...extra,
+                        }
+                      : msg
+                  ),
+                }
+              : chat
+          )
+        );
+      };
+
       // Read incoming response chunks
       while (true) {
         const { done, value } = await reader.read();
@@ -316,73 +475,23 @@ function App() {
 
         if (chunk) {
           assistantResponseText += chunk;
-
-          setConversations((prev) =>
-            prev.map((chat) =>
-              chat.id === chatId
-                ? {
-                    ...chat,
-                    messages: chat.messages.map(
-                      (msg, index) =>
-                        index === chat.messages.length - 1
-                          ? {
-                              ...msg,
-                              content: msg.content + chunk,
-                            }
-                          : msg
-                    ),
-                  }
-                : chat
-            )
-          );
+          updateAssistantMessage(assistantResponseText);
         }
       }
 
       // Process remaining decoded text
       const remainingText = decoder.decode();
 
-      assistantResponseText += remainingText;
-
       if (remainingText) {
-        setConversations((prev) =>
-          prev.map((chat) =>
-            chat.id === chatId
-              ? {
-                  ...chat,
-                  messages: chat.messages.map(
-                    (msg, index) =>
-                      index === chat.messages.length - 1
-                        ? {
-                            ...msg,
-                            content: msg.content + remainingText,
-                          }
-                        : msg
-                  ),
-                }
-              : chat
-          )
-        );
+        assistantResponseText += remainingText;
+        updateAssistantMessage(assistantResponseText);
       }
 
       // Save search source metadata
       if (sources.length > 0) {
-        setConversations((prev) =>
-          prev.map((chat) =>
-            chat.id === chatId
-              ? {
-                  ...chat,
-                  messages: chat.messages.map((msg, index) =>
-                    index === chat.messages.length - 1
-                      ? {
-                          ...msg,
-                          sources,
-                        }
-                      : msg
-                  ),
-                }
-              : chat
-          )
-        );
+        updateAssistantMessage(assistantResponseText, {
+          sources,
+        });
       }
 
       // Generate AI title after response finishes
@@ -408,14 +517,13 @@ function App() {
           chat.id === chatId
             ? {
                 ...chat,
-                messages: chat.messages.map(
-                  (msg, index) =>
-                    index === chat.messages.length - 1
-                      ? {
-                          ...msg,
-                          content: `Error: ${error.message}`,
-                        }
-                      : msg
+                messages: chat.messages.map((msg) =>
+                  msg.id === assistantMessage.id
+                    ? {
+                        ...msg,
+                        content: `Error: ${error.message}`,
+                      }
+                    : msg
                 ),
               }
             : chat
@@ -428,25 +536,29 @@ function App() {
 
   // Start a new conversation
   const handleNewChat = () => {
-    if (loading) return;
+    if (loading || uploading) return;
 
     setActiveChatId(null);
     setInput("");
     setLastFailedMessage("");
+    setUploadedDocument(null);
+    setUploadError("");
   };
 
   // Switch between conversations
   const handleSelectChat = (chatId) => {
-    if (loading) return;
+    if (loading || uploading) return;
 
     setActiveChatId(chatId);
     setInput("");
     setLastFailedMessage("");
+    setUploadedDocument(null);
+    setUploadError("");
   };
 
   // Delete a conversation
   const handleDeleteChat = (chatId) => {
-    if (loading) return;
+    if (loading || uploading) return;
 
     setConversations((prev) =>
       prev.filter((chat) => chat.id !== chatId)
@@ -456,6 +568,8 @@ function App() {
       setActiveChatId(null);
       setInput("");
       setLastFailedMessage("");
+      setUploadedDocument(null);
+      setUploadError("");
     }
   };
 
@@ -477,7 +591,7 @@ function App() {
           <button
             className="sidebar-new-chat"
             onClick={handleNewChat}
-            disabled={loading}
+            disabled={loading || uploading}
           >
             + New Chat
           </button>
@@ -499,7 +613,7 @@ function App() {
                 <button
                   className="conversation-select"
                   onClick={() => handleSelectChat(chat.id)}
-                  disabled={loading}
+                  disabled={loading || uploading}
                 >
                   <span>{chat.title}</span>
                 </button>
@@ -507,7 +621,7 @@ function App() {
                 <button
                   className="delete-chat-button"
                   onClick={() => handleDeleteChat(chat.id)}
-                  disabled={loading}
+                  disabled={loading || uploading}
                   title="Delete conversation"
                 >
                   <span>×</span>
@@ -529,7 +643,7 @@ function App() {
           <button
             className="new-chat-button"
             onClick={handleNewChat}
-            disabled={loading}
+            disabled={loading || uploading}
           >
             + New Chat
           </button>
@@ -544,89 +658,99 @@ function App() {
               </p>
             </div>
           ) : (
-            messages.map((message, index) => (
-              <div
-                key={`${activeChatId}-${index}`}
-                className={`message ${message.role}`}
-              >
-                <span className="message-role">
-                  {message.role === "user" ? "You" : "AI"}
-                </span>
+            messages.map((message, index) => {
+              const messageId =
+                message.id || `${activeChatId}-${index}`;
 
-                <div className="markdown-content">
-                  {message.content ? (
-                    <ReactMarkdown
-                      remarkPlugins={[remarkGfm]}
-                      components={{
-                        // Open links in a new tab
-                        a: ({ node, ...props }) => (
-                          <a
-                            {...props}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          />
-                        ),
+              return (
+                <div
+                  key={messageId}
+                  className={`message ${message.role}`}
+                >
+                  <span className="message-role">
+                    {message.role === "user" ? "You" : "AI"}
+                  </span>
 
-                        // Render fenced code blocks
-                        pre: ({ children }) => {
-                          const codeElement = Array.isArray(children)
-                            ? children[0]
-                            : children;
-
-                          if (codeElement?.type === "code") {
-                            const className =
-                              codeElement.props?.className || "";
-
-                            const match =
-                              /language-([\w-]+)/.exec(className);
-
-                            const language = match?.[1] || "text";
-
-                            return (
-                              <CodeBlock language={language}>
-                                {codeElement.props?.children ?? ""}
-                              </CodeBlock>
-                            );
-                          }
-
-                          return <pre>{children}</pre>;
-                        },
-                      }}
-                    >
-                      {message.content}
-                    </ReactMarkdown>
-                  ) : loading &&
-                    message.role === "assistant" &&
-                    index === messages.length - 1 ? (
-                    <div className="typing-indicator">
-                      <span></span>
-                      <span></span>
-                      <span></span>
-                    </div>
-                  ) : null}
-                </div>
-
-                {/* Copy complete AI response */}
-                {message.role === "assistant" &&
-                  message.content &&
-                  !message.content.startsWith("Error:") && (
-                    <button
-                      type="button"
-                      className="copy-response-button"
-                      onClick={() =>
-                        handleCopyResponse(
-                          message.content,
-                          `${activeChatId}-${index}`
-                        )
-                      }
-                    >
-                      {copiedMessageId === `${activeChatId}-${index}`
-                        ? "Copied!"
-                        : "Copy response"}
-                    </button>
+                  {/* Permanent attachment inside the message */}
+                  {message.attachment && (
+                    <MessageAttachment
+                      attachment={message.attachment}
+                    />
                   )}
-              </div>
-            ))
+
+                  <div className="markdown-content">
+                    {message.content ? (
+                      <ReactMarkdown
+                        remarkPlugins={[remarkGfm]}
+                        components={{
+                          a: ({ node, ...props }) => (
+                            <a
+                              {...props}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            />
+                          ),
+
+                          pre: ({ children }) => {
+                            const codeElement = Array.isArray(children)
+                              ? children[0]
+                              : children;
+
+                            if (codeElement?.type === "code") {
+                              const className =
+                                codeElement.props?.className || "";
+
+                              const match =
+                                /language-([\w-]+)/.exec(className);
+
+                              const language = match?.[1] || "text";
+
+                              return (
+                                <CodeBlock language={language}>
+                                  {codeElement.props?.children ?? ""}
+                                </CodeBlock>
+                              );
+                            }
+
+                            return <pre>{children}</pre>;
+                          },
+                        }}
+                      >
+                        {message.content}
+                      </ReactMarkdown>
+                    ) : loading &&
+                      message.role === "assistant" &&
+                      index === messages.length - 1 ? (
+                      <div className="typing-indicator">
+                        <span></span>
+                        <span></span>
+                        <span></span>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {/* Copy complete AI response */}
+                  {message.role === "assistant" &&
+                    message.content &&
+                    !message.content.startsWith("Error:") && (
+                      <button
+                        type="button"
+                        className="copy-response-button"
+                        onClick={() =>
+                          handleCopyResponse(
+                            message.content,
+                            messageId
+                          )
+                        }
+                      >
+                        {copiedMessageId === messageId
+                          ? "Copied!"
+                          : "Copy response"}
+                      </button>
+                    )}
+                </div>
+              );
+            })
           )}
 
           {/* Retry button */}
@@ -645,8 +769,49 @@ function App() {
           )}
         </div>
 
+        {/* Attachment preview before sending */}
+        {uploadedDocument && (
+          <div className="uploaded-document">
+            <span className="pdf-icon">PDF</span>
+
+            <div className="pdf-details">
+              <span className="pdf-filename">
+                {uploadedDocument.filename}
+              </span>
+
+              <span className="pdf-pages">
+                {uploadedDocument.pages} pages · Ready to send
+              </span>
+            </div>
+          </div>
+        )}
+
+        {uploadError && (
+          <p className="pdf-upload-error">{uploadError}</p>
+        )}
+
         {/* Chat input */}
         <div className="chat-input-container">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,application/pdf"
+            className="pdf-file-input"
+            onChange={handleFileUpload}
+            disabled={loading || uploading}
+          />
+
+          <button
+            type="button"
+            className="attach-file-button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={loading || uploading}
+            title="Attach file"
+            aria-label="Attach file"
+          >
+            📎
+          </button>
+
           <input
             ref={inputRef}
             type="text"
@@ -654,12 +819,16 @@ function App() {
             value={input}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={handleKeyDown}
-            disabled={loading}
+            disabled={loading || uploading}
           />
 
           <button
             onClick={handleSend}
-            disabled={!input.trim() || loading}
+            disabled={
+              (!input.trim() && !uploadedDocument) ||
+              loading ||
+              uploading
+            }
           >
             {loading ? "Sending..." : "Send"}
           </button>
