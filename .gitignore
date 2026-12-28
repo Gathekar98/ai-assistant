@@ -7,21 +7,88 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-node_modules
+# Dependencies
+node_modules/
+jspm_packages/
+bower_components/
+
+# Environment variables
 .env
 .env.*
 !.env.example
-dist
-dist-ssr
+
+# Build output
+dist/
+dist-ssr/
+build/
+.next/
+out/
+.nuxt/
+.output/
+
+# Local files
 *.local
+.DS_Store
 
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
 .idea
-.DS_Store
 *.suo
 *.ntvs*
 *.njsproj
 *.sln
 *.sw?
+
+# TypeScript
+*.tsbuildinfo
+
+# Testing and coverage
+coverage/
+.nyc_output/
+*.lcov
+
+# Cache
+.cache/
+.parcel-cache/
+.vite/
+.turbo/
+.nx/cache/
+
+# Runtime data
+pids
+*.pid
+*.seed
+*.pid.lock
+
+# Diagnostic reports
+report.*.json
+
+# Package manager
+.npm
+.pnpm-store/
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/sdks
+!.yarn/versions
+
+# Other generated files
+*.tgz
+.yarn-integrity
+.grunt
+lib-cov
+build/Release
+.lock-wscript
+.tern-port
+.vscode-test
+.fusebox/
+.dynamodb/
+.firebase/
+.serverless/
+.astro/
+.vuepress/dist/
+.temp/
+.svelte-kit/

@@ -1,16 +1,56 @@
-# React + Vite
+# AI Assistant
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+A full-stack AI assistant built using React, Node.js, Express, and Google Gemini.
 
-Currently, two official plugins are available:
+The project demonstrates practical LLM integration with a ChatGPT-style interface, streaming responses, conversation history, and web search.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Features
 
-## React Compiler
+- AI-powered conversations using Google Gemini
+- Streaming AI responses
+- Conversation history with local storage
+- Automatic chat title generation
+- Web search integration using Tavily
+- Markdown rendering
+- Syntax-highlighted code blocks
+- Copy AI responses and code snippets
+- Retry failed responses
+- Responsive chat interface
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Tech Stack
 
-## Expanding the ESLint configuration
+### Frontend
+- React
+- JavaScript
+- Vite
+- CSS
+- React Markdown
+- React Syntax Highlighter
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+### Backend
+- Node.js
+- Express.js
+- Google Gemini API
+- Tavily Search API
+
+### Tools
+- Git
+- GitHub
+- VS Code
+
+## Project Structure
+
+```text
+ai-assistant/
+├── backend/
+│   ├── server.js
+│   ├── package.json
+│   └── .env
+├── src/
+│   ├── App.jsx
+│   ├── App.css
+│   ├── index.css
+│   └── main.jsx
+├── public/
+├── package.json
+└── README.md
