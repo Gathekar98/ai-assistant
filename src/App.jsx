@@ -210,7 +210,9 @@ function App() {
   // Side panels
   const [chatsOpen, setChatsOpen] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(
-    () => !window.matchMedia(NARROW_SCREEN).matches
+    () =>
+      conversations.some((chat) => chat.id === activeChatId) &&
+      !window.matchMedia(NARROW_SCREEN).matches
   );
 
   // Answer picked by the user. The latest answer is shown when this is null.
@@ -256,8 +258,10 @@ function App() {
     const query = window.matchMedia(NARROW_SCREEN);
 
     const handleChange = () => {
+      if (!query.matches) return;
+
       setChatsOpen(false);
-      setSourcesOpen(!query.matches);
+      setSourcesOpen(false);
     };
 
     query.addEventListener("change", handleChange);
@@ -606,6 +610,16 @@ function App() {
       // Show the sources while the answer is still being written
       updateAssistantMessage("", { sources, passages });
 
+      // Open the panel for the first answer only, so it stays closed if the
+      // user closes it later in the chat
+      if (
+        shouldGenerateTitle &&
+        sources.length + passages.length > 0 &&
+        !window.matchMedia(NARROW_SCREEN).matches
+      ) {
+        setSourcesOpen(true);
+      }
+
       // Read incoming response chunks
       while (true) {
         const { done, value } = await reader.read();
@@ -709,6 +723,7 @@ function App() {
 
     showAnswerSources(null);
     closeNarrowPanels();
+    setSourcesOpen(false);
     setActiveChatId(null);
     setInput("");
     setLastFailedMessage("");
@@ -723,6 +738,7 @@ function App() {
     followRef.current = true;
     showAnswerSources(null);
     closeNarrowPanels();
+    setSourcesOpen(!window.matchMedia(NARROW_SCREEN).matches);
     setActiveChatId(chatId);
     setInput("");
     setLastFailedMessage("");
@@ -760,6 +776,7 @@ function App() {
   };
 
   const busy = loading || uploading;
+  const isWelcome = messages.length === 0;
 
   return (
     <div
@@ -851,10 +868,12 @@ function App() {
         </aside>
       )}
 
-      <main className="desk">
-        <header className="desk-header">
-          <h1>{activeConversation?.title || "New chat"}</h1>
-        </header>
+      <main className={`desk ${isWelcome ? "is-welcome" : ""}`}>
+        {!isWelcome && (
+          <header className="desk-header">
+            <h1>{activeConversation.title}</h1>
+          </header>
+        )}
 
         <div
           className="messages"
@@ -862,23 +881,10 @@ function App() {
           onScroll={handleMessagesScroll}
         >
           <div className="column">
-            {messages.length === 0 ? (
-              <div className="empty-state">
-                <h2>Ask a question, or bring a PDF</h2>
-                <p>
-                  Attach a PDF and each answer will point to the passages it
-                  came from. Questions about recent events use web search.
-                </p>
-
-                <button
-                  type="button"
-                  className="primary-button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={busy}
-                >
-                  <Icon name="attach" />
-                  Attach a PDF
-                </button>
+            {isWelcome ? (
+              <div className="welcome">
+                <h1>What can I help with?</h1>
+                <p>No question is too silly. Some are just more fun.</p>
               </div>
             ) : (
               messages.map((message, index) => {
@@ -1024,7 +1030,7 @@ function App() {
                 placeholder={
                   uploadedDocument || messages.some((msg) => msg.attachment)
                     ? "Ask about this document"
-                    : "Ask a question"
+                    : "Ask anything"
                 }
                 value={input}
                 onChange={(event) => setInput(event.target.value)}
