@@ -8,6 +8,7 @@ const { PDFParse } = require("pdf-parse");
 const { GoogleGenAI } = require("@google/genai");
 const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
 const { loadEmbeddingModel } = require("./embedding-model");
+const { parseImageRequest, searchImages } = require("./image-search");
 
 // ========================================
 // SPLIT DOCUMENT TEXT INTO CHUNKS
@@ -138,7 +139,11 @@ app.use((req, res, next) => {
 
 app.use(
   cors({
-    exposedHeaders: ["X-Chat-Sources", "X-Document-Passages"],
+    exposedHeaders: [
+      "X-Chat-Sources",
+      "X-Document-Passages",
+      "X-Chat-Images",
+    ],
   })
 );
 
@@ -480,9 +485,15 @@ app.post("/chat", async (req, res) => {
 
     let searchResults = [];
     let passages = [];
+    let images = [];
+
+    const imageRequest = parseImageRequest(
+      message,
+      Array.isArray(history) ? history : []
+    );
 
     // Automatically search when the question needs current information
-    if (shouldSearchWeb(message)) {
+    if (!imageRequest && shouldSearchWeb(message)) {
       try {
         console.log("Searching the web for:", message);
 
@@ -502,8 +513,38 @@ app.post("/chat", async (req, res) => {
 
     let finalMessage = message;
 
+    if (imageRequest) {
+      try {
+        images = await searchImages(imageRequest);
+        console.log(`Found ${images.length} images of:`, imageRequest.subject);
+      } catch (imageError) {
+        console.error("Image search failed:", imageError.message);
+      }
+
+      finalMessage = `
+        The user asked for images. The app searched free stock photo sites.
+
+        ${
+          images.length > 0
+            ? `${images.length} photos of "${imageRequest.subject}" are shown to the
+        user directly below your reply, each with its own download button.
+        Write one short, friendly sentence to introduce them.`
+            : "No photos were found. Say so in one sentence and suggest trying a simpler or different subject."
+        }
+
+        - Do not say that you cannot show or share images.
+        - Do not write image links, Markdown images, or a list of the photos.
+        - You have not seen the photos, so do not describe details in them.
+        - If the user asked you to draw or generate an image, say that these
+          are existing photos, because you cannot create new images.
+
+        USER'S REQUEST:
+        ${message}
+      `;
+    }
+
     // RETRIEVE CONTEXT FROM STORED DOCUMENT
-    if (documentId) {
+    if (documentId && !imageRequest) {
       const storedChunks = documentStore.get(documentId);
 
       if (!storedChunks) {
@@ -651,6 +692,11 @@ app.post("/chat", async (req, res) => {
     // Send the PDF passages used for this answer
     if (passages.length > 0) {
       res.setHeader("X-Document-Passages", encodeHeader(passages));
+    }
+
+    // Send the photos found for an image request
+    if (images.length > 0) {
+      res.setHeader("X-Chat-Images", encodeHeader(images));
     }
 
     // Preserve plain-text streaming response

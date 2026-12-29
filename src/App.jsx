@@ -10,6 +10,7 @@ import remarkGfm from "remark-gfm";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
 import Icon from "./components/Icon";
+import ImageGrid from "./components/ImageGrid";
 import SourcesPanel from "./components/SourcesPanel";
 import { citationNumber, remarkCitations } from "./citations";
 import "./App.css";
@@ -584,6 +585,7 @@ function App() {
       // Sources arrive in the response headers, before the answer text
       const sources = readListHeader(response, "X-Chat-Sources");
       const passages = readListHeader(response, "X-Document-Passages");
+      const images = readListHeader(response, "X-Chat-Images");
 
       // Update the correct assistant message while streaming
       const updateAssistantMessage = (content, extra = {}) => {
@@ -608,7 +610,7 @@ function App() {
       };
 
       // Show the sources while the answer is still being written
-      updateAssistantMessage("", { sources, passages });
+      updateAssistantMessage("", { sources, passages, images });
 
       // Open the panel for the first answer only, so it stays closed if the
       // user closes it later in the chat
@@ -934,6 +936,10 @@ function App() {
                         }
                       />
                     </div>
+
+                    {message.images?.length > 0 && (
+                      <ImageGrid images={message.images} />
+                    )}
 
                     {message.content && !isError && (
                       <div className="answer-actions">
