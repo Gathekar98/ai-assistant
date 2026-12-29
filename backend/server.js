@@ -8,7 +8,14 @@ const { PDFParse } = require("pdf-parse");
 const { GoogleGenAI } = require("@google/genai");
 const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
 const { loadEmbeddingModel } = require("./embedding-model");
-const { parseImageRequest, searchImages } = require("./image-search");
+const {
+  PHOTO_INSTRUCTIONS,
+  findAnswerPhotos,
+  mentionsVisuals,
+  parseImageRequest,
+  removePhotoMarkers,
+  searchImages,
+} = require("./image-search");
 
 // ========================================
 // SPLIT DOCUMENT TEXT INTO CHUNKS
@@ -172,6 +179,25 @@ const totalLimit = rateLimit({
 
 app.use(["/chat", "/upload", "/generate-title"], visitorLimit, totalLimit);
 
+// One answer can ask for several photos, so these are counted separately
+app.use(
+  "/photos",
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 90,
+    message: limitMessage,
+    keyGenerator: (req) =>
+      ipKeyGenerator(req.get("cf-connecting-ip") || req.ip),
+    validate: { xForwardedForHeader: false },
+  }),
+  rateLimit({
+    windowMs: 60 * 60 * 1000,
+    limit: 300,
+    message: limitMessage,
+    keyGenerator: () => "everyone",
+  })
+);
+
 app.use(express.json({ limit: "2mb" }));
 
 // Configure Multer for PDF uploads
@@ -329,6 +355,25 @@ app.get("/", (req, res) => {
   res.send("AI Chatbot Backend is running!");
 });
 
+// GET API - Photos for one marker inside an answer
+app.get("/photos", async (req, res) => {
+  const subject =
+    typeof req.query.subject === "string"
+      ? req.query.subject.trim().slice(0, 100)
+      : "";
+
+  if (!subject) {
+    return res.status(400).json({ error: "A photo subject is required." });
+  }
+
+  try {
+    res.json({ images: await findAnswerPhotos(subject) });
+  } catch (error) {
+    console.error("Photo search failed:", error.message);
+    res.status(502).json({ error: "Photo search failed." });
+  }
+});
+
 // POST API - Upload PDF and extract text
 app.post("/upload", (req, res, next) => {
   upload.single("pdf")(req, res, async (uploadError) => {
@@ -479,7 +524,8 @@ app.post("/chat", async (req, res) => {
           .slice(-10)
           .map((item) => ({
             role: item.role === "assistant" ? "model" : "user",
-            parts: [{ text: item.content }],
+            // Without this the AI copies photo markers into later answers
+            parts: [{ text: removePhotoMarkers(item.content) }],
           }))
       : [];
 
@@ -533,7 +579,7 @@ app.post("/chat", async (req, res) => {
         }
 
         - Do not say that you cannot show or share images.
-        - Do not write image links, Markdown images, or a list of the photos.
+        - Do not write image links, photo markers, or a list of the photos.
         - You have not seen the photos, so do not describe details in them.
         - If the user asked you to draw or generate an image, say that these
           are existing photos, because you cannot create new images.
@@ -669,6 +715,10 @@ app.post("/chat", async (req, res) => {
         stream = await ai.models.generateContentStream({
           model,
           contents: conversation,
+          config:
+            !imageRequest && mentionsVisuals(message)
+              ? { systemInstruction: PHOTO_INSTRUCTIONS }
+              : undefined,
         });
 
         break;

@@ -1,7 +1,7 @@
 const DEFAULT_COUNT = 6;
 const MAX_COUNT = 12;
 
-const NOUN = "(?:images?|photos?|photographs?|pictures?|pics?|wallpapers?)";
+const NOUN = "(?:images?|photos?|photographs?|pictures?|pics?|visuals?|wallpapers?)";
 const FILLER =
   "(?:some|a|an|the|any|few|more|me|us|of|\\d+|good|nice|great|amazing|awesome|beautiful|best|cool|cute|pretty|stunning|lovely|free|hd|4k|high|quality|resolution)";
 
@@ -22,9 +22,21 @@ const REQUESTS = [
 const NOT_A_REQUEST =
   /\b((like|love) (your|the|this|these|those)|how|why|what|which|when|code|html|css|javascript|js|react|python|docker|api|sql|tag|function|component|app|website|program|script|upload(ed|ing)?|resize|compress|convert|crop|edit|remove|describe|explain|write|writing|essay|difference|format|document|pdf|file)\b/i;
 
+// "tour options for Delhi with visuals" wants an answer that includes photos,
+// so the AI writes it and places the photos itself
+const WANTS_ANSWER_TOO = new RegExp(
+  `\\b(?:with|including|include|plus|add)\\s+(?:\\w+\\s+){0,3}?${NOUN}\\b`,
+  "i"
+);
+
+// "images of these" refers to the conversation, which only the AI can follow
+const REFERS_BACK =
+  /^(?:the |all |each )*(?:it|this|that|these|those|them|above|same|each|all|your|options?|places?)\b/i;
+
 function isImageRequest(message) {
   return (
     HAS_NOUN.test(message) &&
+    !WANTS_ANSWER_TOO.test(message) &&
     !NOT_A_REQUEST.test(message) &&
     REQUESTS.some((pattern) => pattern.test(message))
   );
@@ -73,7 +85,9 @@ function parseImageRequest(message, history = []) {
 
   const subject = [message, ...earlier].map(getSubject).find(Boolean);
 
-  return subject ? { subject, count: getCount(message) } : null;
+  if (!subject || REFERS_BACK.test(subject)) return null;
+
+  return { subject, count: getCount(message) };
 }
 
 // Only sites whose photos are free to use and download. Anything else,
@@ -184,4 +198,69 @@ async function searchImages({ subject, count }) {
   }));
 }
 
-module.exports = { parseImageRequest, searchImages };
+// The AI is only offered photos when the message mentions something visual.
+// Left to decide alone, it also added them to ordinary answers.
+const VISUAL_WORDS =
+  /\b(visual(s|ly)?|images?|photos?|photographs?|pictures?|pics?|snaps?|gallery|illustrations?|illustrated|looks? like|tasveer(en)?)\b/i;
+
+function mentionsVisuals(message) {
+  return VISUAL_WORDS.test(message);
+}
+
+function removePhotoMarkers(text) {
+  return text.replace(/\n*\[\[photo:[^\]\n]*\]\]/gi, "");
+}
+
+// Remember recent searches so the same photos do not use up the quota twice
+const recentSearches = new Map();
+const MAX_RECENT = 200;
+
+async function findAnswerPhotos(subject) {
+  const key = subject.toLowerCase();
+
+  if (!recentSearches.has(key)) {
+    const photos = await searchImages({ subject, count: 2 });
+
+    if (recentSearches.size >= MAX_RECENT) {
+      recentSearches.delete(recentSearches.keys().next().value);
+    }
+
+    recentSearches.set(key, photos);
+  }
+
+  return recentSearches.get(key);
+}
+
+// Tells the AI how to place photos. The frontend swaps each marker for photos.
+const PHOTO_INSTRUCTIONS = `
+You can show real photos inside your answers.
+
+Use photos when the user asks for visuals, images, photos or pictures together
+with an answer (for example "tour options for Delhi with visuals"), or asks for
+visuals of something already discussed. Do not use them when the user is only
+talking about images, such as asking how to edit or upload one.
+
+To show photos, write a marker on a line of its own, like this:
+
+[[photo: Red Fort Delhi]]
+
+- Still write the complete, useful answer. The photos support it.
+- Give each option, place or item its own heading, and put its marker on the
+  line directly below that heading, with a blank line before and after.
+- Inside the marker write 2 to 5 English words naming one specific, real thing
+  that can be photographed, including the city or country for places.
+- Use a different subject in every marker, and at most 6 markers.
+- Never put markers inside lists, tables or code.
+- Photos cannot show charts, diagrams or newly created pictures.
+- Never say that you cannot show images, and never write image links.
+- You have not seen the photos, so do not describe details in them.
+`;
+
+module.exports = {
+  PHOTO_INSTRUCTIONS,
+  findAnswerPhotos,
+  mentionsVisuals,
+  parseImageRequest,
+  removePhotoMarkers,
+  searchImages,
+};

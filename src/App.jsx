@@ -10,9 +10,11 @@ import remarkGfm from "remark-gfm";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
 import Icon from "./components/Icon";
+import AnswerPhotos from "./components/AnswerPhotos";
 import ImageGrid from "./components/ImageGrid";
 import SourcesPanel from "./components/SourcesPanel";
 import { citationNumber, remarkCitations } from "./citations";
+import { PhotoContext, remarkPhotos, removePhotoMarkers } from "./photos";
 import "./App.css";
 
 const API_URL = (
@@ -158,21 +160,30 @@ function AnswerPre({ children }) {
 }
 
 // Kept outside the component so answers are not rebuilt on every keystroke
-const ANSWER_COMPONENTS = { a: AnswerLink, pre: AnswerPre };
+const ANSWER_COMPONENTS = {
+  a: AnswerLink,
+  pre: AnswerPre,
+  "answer-photos": AnswerPhotos,
+};
 
 // AI answer with code blocks, links and clickable passage citations
-function Answer({ message, onCite }) {
+function Answer({ message, onCite, onPhotosFound }) {
   return (
     <CiteContext value={onCite}>
-      <ReactMarkdown
-        remarkPlugins={[
-          remarkGfm,
-          [remarkCitations, { passageCount: message.passages?.length || 0 }],
-        ]}
-        components={ANSWER_COMPONENTS}
+      <PhotoContext
+        value={{ apiUrl: API_URL, saved: message.photos, onPhotosFound }}
       >
-        {message.content}
-      </ReactMarkdown>
+        <ReactMarkdown
+          remarkPlugins={[
+            remarkGfm,
+            [remarkCitations, { passageCount: message.passages?.length || 0 }],
+            remarkPhotos,
+          ]}
+          components={ANSWER_COMPONENTS}
+        >
+          {message.content}
+        </ReactMarkdown>
+      </PhotoContext>
     </CiteContext>
   );
 }
@@ -348,10 +359,28 @@ function App() {
     }
   };
 
+  // Keep an answer's photos with the chat, so they are only searched once
+  const handlePhotosFound = (messageId, subject, images) => {
+    setConversations((prev) =>
+      prev.map((chat) =>
+        chat.messages.some((msg) => msg.id === messageId)
+          ? {
+              ...chat,
+              messages: chat.messages.map((msg) =>
+                msg.id === messageId
+                  ? { ...msg, photos: { ...msg.photos, [subject]: images } }
+                  : msg
+              ),
+            }
+          : chat
+      )
+    );
+  };
+
   // Copy complete AI response
   const handleCopyResponse = async (content, messageId) => {
     try {
-      await navigator.clipboard.writeText(content);
+      await navigator.clipboard.writeText(removePhotoMarkers(content));
 
       setCopiedMessageId(messageId);
 
@@ -933,6 +962,9 @@ function App() {
                         message={message}
                         onCite={(number) =>
                           handleOpenSources(messageId, number)
+                        }
+                        onPhotosFound={(subject, images) =>
+                          handlePhotosFound(messageId, subject, images)
                         }
                       />
                     </div>
