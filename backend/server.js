@@ -6,7 +6,8 @@ const path = require("path");
 const multer = require("multer");
 const { PDFParse } = require("pdf-parse");
 const { GoogleGenAI } = require("@google/genai");
-const { pipeline } = require("@huggingface/transformers");
+const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
+const { loadEmbeddingModel } = require("./embedding-model");
 
 // ========================================
 // SPLIT DOCUMENT TEXT INTO CHUNKS
@@ -108,12 +109,63 @@ const app = express();
 // Store uploaded document chunks and embeddings in memory
 const documentStore = new Map();
 
+// Websites that may call this API, for example "https://my-app.vercel.app".
+// Separate several with commas. When empty, only localhost is allowed.
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || "")
+  .split(",")
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+function isAllowedOrigin(origin) {
+  return allowedOrigins.length > 0
+    ? allowedOrigins.includes(origin)
+    : /^http:\/\/localhost(:\d+)?$/.test(origin);
+}
+
 // Middleware
+app.use((req, res, next) => {
+  const origin = req.get("origin");
+
+  if (origin && !isAllowedOrigin(origin)) {
+    console.warn("Blocked request from:", origin);
+    return res.status(403).json({
+      error: "This website is not allowed to use this API.",
+    });
+  }
+
+  next();
+});
+
 app.use(
   cors({
     exposedHeaders: ["X-Chat-Sources", "X-Document-Passages"],
   })
 );
+
+// Protect the Gemini and Tavily quotas
+const limitMessage = {
+  error: "Too many requests. Please wait a few minutes and try again.",
+};
+
+const visitorLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 60,
+  message: limitMessage,
+  // Behind Render's proxy the visitor's address is in this header
+  keyGenerator: (req) =>
+    ipKeyGenerator(req.get("cf-connecting-ip") || req.ip),
+  validate: { xForwardedForHeader: false },
+});
+
+// Covers everyone together, in case one visitor uses many addresses
+const totalLimit = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 300,
+  message: limitMessage,
+  keyGenerator: () => "everyone",
+});
+
+app.use(["/chat", "/upload", "/generate-title"], visitorLimit, totalLimit);
 
 app.use(express.json({ limit: "2mb" }));
 
@@ -155,16 +207,23 @@ const ai = new GoogleGenAI({
 // INITIALIZE LOCAL EMBEDDING MODEL
 // ========================================
 
-let embeddingModel;
+// Requests that arrive during startup wait for this to finish
+console.log("Loading local embedding model...");
+
+const embeddingModelReady = loadEmbeddingModel();
+
+embeddingModelReady
+  .then(() => console.log("Embedding model loaded successfully!"))
+  .catch((error) => {
+    console.error("Embedding model initialization failed:", error);
+  });
 
 // ========================================
 // GENERATE TEXT EMBEDDINGS
 // ========================================
 
 async function generateEmbedding(text) {
-  if (!embeddingModel) {
-    throw new Error("Embedding model is not loaded yet.");
-  }
+  const embeddingModel = await embeddingModelReady;
 
   const output = await embeddingModel(text, {
     pooling: "mean",
@@ -199,21 +258,6 @@ function cosineSimilarity(vectorA, vectorB) {
 
   return dotProduct / (Math.sqrt(magnitudeA) * Math.sqrt(magnitudeB));
 }
-
-async function initializeEmbeddingModel() {
-  console.log("Loading local embedding model...");
-
-  embeddingModel = await pipeline(
-    "feature-extraction",
-    "Xenova/all-MiniLM-L6-v2"
-  );
-
-  console.log("Embedding model loaded successfully!");
-}
-
-initializeEmbeddingModel().catch((error) => {
-  console.error("Embedding model initialization failed:", error);
-});
 
 // Check whether a question needs live web information
 function shouldSearchWeb(message) {
