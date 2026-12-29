@@ -59,17 +59,6 @@ function DownloadButton({ image }) {
   );
 }
 
-// Not every photo comes with a site to link to
-function SiteLink({ image }) {
-  if (!image.site) return null;
-
-  return (
-    <a href={image.page} target="_blank" rel="noopener noreferrer">
-      {image.site}
-    </a>
-  );
-}
-
 function ImageViewer({ image, onClose }) {
   const ref = useRef(null);
 
@@ -91,7 +80,6 @@ function ImageViewer({ image, onClose }) {
       <img src={image.full} alt={image.alt} />
 
       <div className="image-footer">
-        <SiteLink image={image} />
         <DownloadButton image={image} />
         <button
           type="button"
@@ -130,7 +118,6 @@ function ImageGrid({ images }) {
               </button>
 
               <div className="image-footer">
-                <SiteLink image={image} />
                 <DownloadButton image={image} />
               </div>
             </li>

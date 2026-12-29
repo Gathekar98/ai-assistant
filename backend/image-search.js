@@ -113,8 +113,6 @@ function toFreePhoto({ url, description }) {
           id: `pexels-${id}`,
           thumbnail: `${base}?auto=compress&cs=tinysrgb&w=600`,
           full: `${base}?cs=srgb&fm=jpg&w=2400`,
-          site: "Pexels",
-          page: `https://www.pexels.com/photo/${id}/`,
         }
       : null;
   }
@@ -141,8 +139,6 @@ function toFreePhoto({ url, description }) {
       id: `pixabay-${parsed.pathname}`,
       thumbnail: base,
       full: base,
-      site: "Pixabay",
-      page: "https://pixabay.com",
     };
   }
 
@@ -201,7 +197,7 @@ async function searchImages({ subject, count }) {
 // The AI is only offered photos when the message mentions something visual.
 // Left to decide alone, it also added them to ordinary answers.
 const VISUAL_WORDS =
-  /\b(visual(s|ly)?|images?|photos?|photographs?|pictures?|pics?|snaps?|gallery|illustrations?|illustrated|looks? like|tasveer(en)?)\b/i;
+  /\b(visual(s|ly)?|images?|photos?|photographs?|pictures?|pics?|snaps?|gallery|illustrations?|illustrated|looks? like|(how|what)\b.{0,60}\blooks?|tasveer(en)?)\b/i;
 
 function mentionsVisuals(message) {
   return VISUAL_WORDS.test(message);
@@ -237,7 +233,8 @@ You can show real photos inside your answers.
 
 Use photos when the user asks for visuals, images, photos or pictures together
 with an answer (for example "tour options for Delhi with visuals"), or asks for
-visuals of something already discussed. Do not use them when the user is only
+visuals of something already discussed, or asks how a real place or thing
+looks. Do not use them when the user is only
 talking about images, such as asking how to edit or upload one.
 
 To show photos, write a marker on a line of its own, like this:
