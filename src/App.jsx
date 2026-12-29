@@ -1,9 +1,43 @@
-import { useState, useEffect, useRef } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
+import Icon from "./components/Icon";
+import SourcesPanel from "./components/SourcesPanel";
+import { citationNumber, remarkCitations } from "./citations";
 import "./App.css";
+
+const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
+
+const NO_MESSAGES = [];
+
+// Below this width the side panels open on top of the chat
+const NARROW_SCREEN = "(max-width: 1000px)";
+
+// Read a base64 JSON list from a response header
+function readListHeader(response, name) {
+  const header = response.headers.get(name);
+
+  if (!header) return [];
+
+  try {
+    const bytes = Uint8Array.from(atob(header), (character) =>
+      character.charCodeAt(0)
+    );
+
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch (error) {
+    console.error(`Failed to read ${name}:`, error);
+    return [];
+  }
+}
 
 // Reusable code block with syntax highlighting and copy button
 function CodeBlock({ language, children }) {
@@ -53,24 +87,90 @@ function CodeBlock({ language, children }) {
   );
 }
 
-// Display an attachment inside a chat message
-function MessageAttachment({ attachment }) {
-  if (!attachment) return null;
-
+// A PDF attached to a message, or waiting to be sent
+function Attachment({ attachment, status, onRemove }) {
   return (
-    <div className="uploaded-document">
-      <span className="pdf-icon">PDF</span>
+    <div className="attachment">
+      <Icon name="sources" />
 
-      <div className="pdf-details">
-        <span className="pdf-filename">
-          {attachment.filename}
-        </span>
-
-        <span className="pdf-pages">
-          {attachment.pages} pages · Attached
+      <div className="attachment-details">
+        <span className="attachment-name">{attachment.filename}</span>
+        <span className="attachment-status">
+          {attachment.pages} {attachment.pages === 1 ? "page" : "pages"}
+          {status && ` · ${status}`}
         </span>
       </div>
+
+      {onRemove && (
+        <button
+          type="button"
+          className="icon-button"
+          onClick={onRemove}
+          aria-label={`Remove ${attachment.filename}`}
+        >
+          <Icon name="close" size={16} />
+        </button>
+      )}
     </div>
+  );
+}
+
+// Called with a passage number when a citation is clicked
+const CiteContext = createContext(() => {});
+
+function AnswerLink({ href, children }) {
+  const onCite = useContext(CiteContext);
+  const number = citationNumber(href);
+
+  if (number) {
+    return (
+      <button
+        type="button"
+        className="citation"
+        onClick={() => onCite(number)}
+        aria-label={`Show passage ${number}`}
+      >
+        {number}
+      </button>
+    );
+  }
+
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  );
+}
+
+function AnswerPre({ children }) {
+  const codeElement = Array.isArray(children) ? children[0] : children;
+  const className = codeElement?.props?.className || "";
+  const language = /language-([\w-]+)/.exec(className)?.[1] || "text";
+
+  return (
+    <CodeBlock language={language}>
+      {codeElement?.props?.children ?? ""}
+    </CodeBlock>
+  );
+}
+
+// Kept outside the component so answers are not rebuilt on every keystroke
+const ANSWER_COMPONENTS = { a: AnswerLink, pre: AnswerPre };
+
+// AI answer with code blocks, links and clickable passage citations
+function Answer({ message, onCite }) {
+  return (
+    <CiteContext value={onCite}>
+      <ReactMarkdown
+        remarkPlugins={[
+          remarkGfm,
+          [remarkCitations, { passageCount: message.passages?.length || 0 }],
+        ]}
+        components={ANSWER_COMPONENTS}
+      >
+        {message.content}
+      </ReactMarkdown>
+    </CiteContext>
   );
 }
 
@@ -105,9 +205,21 @@ function App() {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
 
+  // Side panels
+  const [chatsOpen, setChatsOpen] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(
+    () => !window.matchMedia(NARROW_SCREEN).matches
+  );
+
+  // Answer picked by the user. The latest answer is shown when this is null.
+  const [selectedAnswerId, setSelectedAnswerId] = useState(null);
+  const [selectedCitation, setSelectedCitation] = useState(null);
+
   // References
   const inputRef = useRef(null);
   const fileInputRef = useRef(null);
+  const messagesRef = useRef(null);
+  const followRef = useRef(true);
 
   // Focus input when AI finishes responding
   useEffect(() => {
@@ -121,7 +233,48 @@ function App() {
     (chat) => chat.id === activeChatId
   );
 
-  const messages = activeConversation?.messages || [];
+  const messages = activeConversation?.messages || NO_MESSAGES;
+
+  // Work out what the sources panel should show
+  const latestAnswer = messages.findLast((msg) => msg.role === "assistant");
+  const shownAnswer =
+    messages.find((msg) => msg.id && msg.id === selectedAnswerId) ||
+    latestAnswer;
+  const shownIndex = messages.indexOf(shownAnswer);
+  const shownQuestion =
+    shownIndex > 0 ? messages[shownIndex - 1].content : "";
+  const shownDocument =
+    messages
+      .slice(0, shownIndex + 1)
+      .findLast((msg) => msg.attachment)?.attachment ||
+    (messages.length === 0 ? uploadedDocument : null);
+
+  // Close the panels when the window becomes too narrow to fit them
+  useEffect(() => {
+    const query = window.matchMedia(NARROW_SCREEN);
+
+    const handleChange = () => {
+      setChatsOpen(false);
+      setSourcesOpen(!query.matches);
+    };
+
+    query.addEventListener("change", handleChange);
+    return () => query.removeEventListener("change", handleChange);
+  }, []);
+
+  // Follow new text, unless the user has scrolled up to read
+  useEffect(() => {
+    const element = messagesRef.current;
+
+    if (element && followRef.current) {
+      element.scrollTop = element.scrollHeight;
+    }
+  }, [messages, uploadedDocument]);
+
+  const handleMessagesScroll = (event) => {
+    const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+    followRef.current = scrollHeight - scrollTop - clientHeight < 60;
+  };
 
   // Save conversations whenever they change
   useEffect(() => {
@@ -152,7 +305,7 @@ function App() {
   const generateChatTitle = async (chatId, chatMessages) => {
     try {
       const response = await fetch(
-        "http://localhost:5000/generate-title",
+        `${API_URL}/generate-title`,
         {
           method: "POST",
           headers: {
@@ -233,7 +386,7 @@ function App() {
 
     try {
       const response = await fetch(
-        "http://localhost:5000/upload",
+        `${API_URL}/upload`,
         {
           method: "POST",
           body: formData,
@@ -375,6 +528,8 @@ function App() {
       content: msg.content || "",
     }));
 
+    followRef.current = true;
+    showAnswerSources(null);
     setInput("");
     setUploadedDocument(null);
     setUploadError("");
@@ -382,7 +537,7 @@ function App() {
 
     try {
       const response = await fetch(
-        "http://localhost:5000/chat",
+        `${API_URL}/chat`,
         {
           method: "POST",
           headers: {
@@ -419,27 +574,10 @@ function App() {
       const decoder = new TextDecoder();
 
       let assistantResponseText = "";
-      let sources = [];
 
-      // Read web search sources from backend response header
-      const sourcesHeader = response.headers.get("X-Chat-Sources");
-
-      if (sourcesHeader) {
-        try {
-          const binary = atob(sourcesHeader);
-
-          const bytes = Uint8Array.from(
-            binary,
-            (character) => character.charCodeAt(0)
-          );
-
-          const decodedSources = new TextDecoder().decode(bytes);
-
-          sources = JSON.parse(decodedSources);
-        } catch (error) {
-          console.error("Failed to read search sources:", error);
-        }
-      }
+      // Sources arrive in the response headers, before the answer text
+      const sources = readListHeader(response, "X-Chat-Sources");
+      const passages = readListHeader(response, "X-Document-Passages");
 
       // Update the correct assistant message while streaming
       const updateAssistantMessage = (content, extra = {}) => {
@@ -463,6 +601,9 @@ function App() {
         );
       };
 
+      // Show the sources while the answer is still being written
+      updateAssistantMessage("", { sources, passages });
+
       // Read incoming response chunks
       while (true) {
         const { done, value } = await reader.read();
@@ -485,13 +626,6 @@ function App() {
       if (remainingText) {
         assistantResponseText += remainingText;
         updateAssistantMessage(assistantResponseText);
-      }
-
-      // Save search source metadata
-      if (sources.length > 0) {
-        updateAssistantMessage(assistantResponseText, {
-          sources,
-        });
       }
 
       // Generate AI title after response finishes
@@ -534,10 +668,45 @@ function App() {
     }
   };
 
+  // Pick which answer, and optionally which passage, the panel shows
+  const showAnswerSources = (answerId, number = null) => {
+    setSelectedAnswerId(answerId);
+    setSelectedCitation(number ? { number } : null);
+  };
+
+  const handleOpenSources = (answerId, number) => {
+    showAnswerSources(answerId, number);
+    setSourcesOpen(true);
+
+    if (window.matchMedia(NARROW_SCREEN).matches) setChatsOpen(false);
+  };
+
+  const closeNarrowPanels = () => {
+    if (window.matchMedia(NARROW_SCREEN).matches) {
+      setChatsOpen(false);
+      setSourcesOpen(false);
+    }
+  };
+
+  // On narrow screens only one panel can be open at a time
+  const togglePanel = (panel) => {
+    const isNarrow = window.matchMedia(NARROW_SCREEN).matches;
+
+    if (panel === "chats") {
+      setChatsOpen(!chatsOpen);
+      if (isNarrow) setSourcesOpen(false);
+    } else {
+      setSourcesOpen(!sourcesOpen);
+      if (isNarrow) setChatsOpen(false);
+    }
+  };
+
   // Start a new conversation
   const handleNewChat = () => {
     if (loading || uploading) return;
 
+    showAnswerSources(null);
+    closeNarrowPanels();
     setActiveChatId(null);
     setInput("");
     setLastFailedMessage("");
@@ -549,6 +718,9 @@ function App() {
   const handleSelectChat = (chatId) => {
     if (loading || uploading) return;
 
+    followRef.current = true;
+    showAnswerSources(null);
+    closeNarrowPanels();
     setActiveChatId(chatId);
     setInput("");
     setLastFailedMessage("");
@@ -575,265 +747,314 @@ function App() {
 
   // Keyboard handling
   const handleKeyDown = (event) => {
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.nativeEvent.isComposing
+    ) {
       event.preventDefault();
       handleSend();
     }
   };
 
+  const busy = loading || uploading;
+
   return (
-    <div className="app">
-      {/* Sidebar */}
-      <aside className="chat-sidebar">
-        <div className="sidebar-header">
-          <h2>My Chats</h2>
+    <div
+      className="app"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") closeNarrowPanels();
+      }}
+    >
+      <nav className="rail" aria-label="Main">
+        <button type="button" onClick={handleNewChat} disabled={busy}>
+          <Icon name="plus" />
+          New chat
+        </button>
 
-          <button
-            className="sidebar-new-chat"
-            onClick={handleNewChat}
-            disabled={loading || uploading}
-          >
-            + New Chat
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => togglePanel("chats")}
+          aria-expanded={chatsOpen}
+        >
+          <Icon name="chats" />
+          Chats
+        </button>
 
-        <div className="conversation-list">
-          {conversations.length === 0 ? (
-            <p className="no-chats">
-              No conversations yet.
-            </p>
-          ) : (
-            conversations.map((chat) => (
-              <div
-                key={chat.id}
-                className={`conversation-item ${
-                  activeChatId === chat.id ? "active" : ""
-                }`}
-              >
-                <button
-                  className="conversation-select"
-                  onClick={() => handleSelectChat(chat.id)}
-                  disabled={loading || uploading}
-                >
-                  <span>{chat.title}</span>
-                </button>
+        <button
+          type="button"
+          onClick={() => togglePanel("sources")}
+          aria-expanded={sourcesOpen}
+        >
+          <Icon name="sources" />
+          Sources
+        </button>
+      </nav>
 
-                <button
-                  className="delete-chat-button"
-                  onClick={() => handleDeleteChat(chat.id)}
-                  disabled={loading || uploading}
-                  title="Delete conversation"
-                >
-                  <span>×</span>
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-      </aside>
+      {(chatsOpen || sourcesOpen) && (
+        <div className="scrim" onClick={closeNarrowPanels} />
+      )}
 
-      {/* Main Chat */}
-      <div className="chat-container">
-        <header className="chat-header">
-          <div>
-            <h1>AI Chatbot</h1>
-            <p>Your personal AI assistant</p>
+      {chatsOpen && (
+        <aside className="chats-panel" aria-label="Chats">
+          <div className="panel-header">
+            <h2>Chats</h2>
+
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => setChatsOpen(false)}
+              aria-label="Close chats"
+            >
+              <Icon name="close" />
+            </button>
           </div>
 
-          <button
-            className="new-chat-button"
-            onClick={handleNewChat}
-            disabled={loading || uploading}
-          >
-            + New Chat
-          </button>
+          <div className="panel-body">
+            {conversations.length === 0 ? (
+              <p className="panel-empty">
+                No chats yet. Your conversations will be listed here.
+              </p>
+            ) : (
+              <ul className="chat-list">
+                {conversations.map((chat) => (
+                  <li
+                    key={chat.id}
+                    className={activeChatId === chat.id ? "active" : ""}
+                  >
+                    <button
+                      type="button"
+                      className="chat-select"
+                      onClick={() => handleSelectChat(chat.id)}
+                      disabled={busy}
+                      aria-current={activeChatId === chat.id || undefined}
+                    >
+                      {chat.title}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="icon-button"
+                      onClick={() => handleDeleteChat(chat.id)}
+                      disabled={busy}
+                      aria-label={`Delete ${chat.title}`}
+                    >
+                      <Icon name="close" size={16} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </aside>
+      )}
+
+      <main className="desk">
+        <header className="desk-header">
+          <h1>{activeConversation?.title || "New chat"}</h1>
         </header>
 
-        <div className="chat-messages">
-          {messages.length === 0 ? (
-            <div className="empty-state">
-              <h2>Welcome!</h2>
-              <p>
-                Start a conversation with your AI assistant.
-              </p>
-            </div>
-          ) : (
-            messages.map((message, index) => {
-              const messageId =
-                message.id || `${activeChatId}-${index}`;
+        <div
+          className="messages"
+          ref={messagesRef}
+          onScroll={handleMessagesScroll}
+        >
+          <div className="column">
+            {messages.length === 0 ? (
+              <div className="empty-state">
+                <h2>Ask a question, or bring a PDF</h2>
+                <p>
+                  Attach a PDF and each answer will point to the passages it
+                  came from. Questions about recent events use web search.
+                </p>
 
-              return (
-                <div
-                  key={messageId}
-                  className={`message ${message.role}`}
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={busy}
                 >
-                  <span className="message-role">
-                    {message.role === "user" ? "You" : "AI"}
-                  </span>
+                  <Icon name="attach" />
+                  Attach a PDF
+                </button>
+              </div>
+            ) : (
+              messages.map((message, index) => {
+                const messageId = message.id || `${activeChatId}-${index}`;
 
-                  {/* Permanent attachment inside the message */}
-                  {message.attachment && (
-                    <MessageAttachment
-                      attachment={message.attachment}
-                    />
-                  )}
+                if (message.role === "user") {
+                  return (
+                    <div key={messageId} className="question">
+                      <span className="visually-hidden">You asked:</span>
+                      {message.attachment && (
+                        <Attachment attachment={message.attachment} />
+                      )}
+                      <p>{message.content}</p>
+                    </div>
+                  );
+                }
 
-                  <div className="markdown-content">
-                    {message.content ? (
-                      <ReactMarkdown
-                        remarkPlugins={[remarkGfm]}
-                        components={{
-                          a: ({ node, ...props }) => (
-                            <a
-                              {...props}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            />
-                          ),
+                const isError = message.content.startsWith("Error:");
+                const isWaiting =
+                  loading && !message.content && index === messages.length - 1;
+                const sourceCount =
+                  (message.passages?.length || 0) +
+                  (message.sources?.length || 0);
 
-                          pre: ({ children }) => {
-                            const codeElement = Array.isArray(children)
-                              ? children[0]
-                              : children;
-
-                            if (codeElement?.type === "code") {
-                              const className =
-                                codeElement.props?.className || "";
-
-                              const match =
-                                /language-([\w-]+)/.exec(className);
-
-                              const language = match?.[1] || "text";
-
-                              return (
-                                <CodeBlock language={language}>
-                                  {codeElement.props?.children ?? ""}
-                                </CodeBlock>
-                              );
-                            }
-
-                            return <pre>{children}</pre>;
-                          },
-                        }}
+                return (
+                  <div
+                    key={messageId}
+                    className={`answer ${isError ? "error" : ""}`}
+                  >
+                    {isWaiting && (
+                      <div
+                        className="typing-indicator"
+                        role="status"
+                        aria-label="Writing an answer"
                       >
-                        {message.content}
-                      </ReactMarkdown>
-                    ) : loading &&
-                      message.role === "assistant" &&
-                      index === messages.length - 1 ? (
-                      <div className="typing-indicator">
                         <span></span>
                         <span></span>
                         <span></span>
                       </div>
-                    ) : null}
-                  </div>
-
-                  {/* Copy complete AI response */}
-                  {message.role === "assistant" &&
-                    message.content &&
-                    !message.content.startsWith("Error:") && (
-                      <button
-                        type="button"
-                        className="copy-response-button"
-                        onClick={() =>
-                          handleCopyResponse(
-                            message.content,
-                            messageId
-                          )
-                        }
-                      >
-                        {copiedMessageId === messageId
-                          ? "Copied!"
-                          : "Copy response"}
-                      </button>
                     )}
-                </div>
-              );
-            })
-          )}
 
-          {/* Retry button */}
-          {lastFailedMessage && !loading && (
-            <button
-              className="retry-button"
-              onClick={() => {
-                setInput(lastFailedMessage);
-                setLastFailedMessage("");
-                inputRef.current?.focus();
-              }}
-            >
-              <span className="retry-icon">↻</span>
-              Retry
-            </button>
-          )}
+                    <div className="markdown-content">
+                      <Answer
+                        message={message}
+                        onCite={(number) =>
+                          handleOpenSources(messageId, number)
+                        }
+                      />
+                    </div>
+
+                    {message.content && !isError && (
+                      <div className="answer-actions">
+                        {sourceCount > 0 && (
+                          <button
+                            type="button"
+                            className="text-button"
+                            onClick={() => handleOpenSources(messageId)}
+                          >
+                            {sourceCount}{" "}
+                            {sourceCount === 1 ? "source" : "sources"}
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          className="text-button"
+                          onClick={() =>
+                            handleCopyResponse(message.content, messageId)
+                          }
+                        >
+                          {copiedMessageId === messageId ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+
+            {lastFailedMessage && !loading && (
+              <button
+                type="button"
+                className="retry-button"
+                onClick={() => {
+                  setInput(lastFailedMessage);
+                  setLastFailedMessage("");
+                  inputRef.current?.focus();
+                }}
+              >
+                <Icon name="retry" size={16} />
+                Retry
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Attachment preview before sending */}
-        {uploadedDocument && (
-          <div className="uploaded-document">
-            <span className="pdf-icon">PDF</span>
+        <div className="composer-area">
+          <div className="column">
+            {uploadedDocument && (
+              <Attachment
+                attachment={uploadedDocument}
+                status="Ready to send"
+                onRemove={() => setUploadedDocument(null)}
+              />
+            )}
 
-            <div className="pdf-details">
-              <span className="pdf-filename">
-                {uploadedDocument.filename}
-              </span>
+            {uploading && (
+              <p className="upload-note" role="status">
+                Reading your PDF…
+              </p>
+            )}
 
-              <span className="pdf-pages">
-                {uploadedDocument.pages} pages · Ready to send
-              </span>
+            {uploadError && (
+              <p className="upload-error" role="alert">
+                {uploadError}
+              </p>
+            )}
+
+            <div className="composer">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".pdf,application/pdf"
+                onChange={handleFileUpload}
+                disabled={busy}
+                hidden
+              />
+
+              <button
+                type="button"
+                className="icon-button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={busy}
+                aria-label="Attach a PDF"
+              >
+                <Icon name="attach" />
+              </button>
+
+              <textarea
+                ref={inputRef}
+                rows={1}
+                aria-label="Your question"
+                placeholder={
+                  uploadedDocument || messages.some((msg) => msg.attachment)
+                    ? "Ask about this document"
+                    : "Ask a question"
+                }
+                value={input}
+                onChange={(event) => setInput(event.target.value)}
+                onKeyDown={handleKeyDown}
+                disabled={busy}
+              />
+
+              <button
+                type="button"
+                className="send-button"
+                onClick={handleSend}
+                disabled={(!input.trim() && !uploadedDocument) || busy}
+                aria-label="Send"
+              >
+                <Icon name="send" />
+              </button>
             </div>
           </div>
-        )}
-
-        {uploadError && (
-          <p className="pdf-upload-error">{uploadError}</p>
-        )}
-
-        {/* Chat input */}
-        <div className="chat-input-container">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".pdf,application/pdf"
-            className="pdf-file-input"
-            onChange={handleFileUpload}
-            disabled={loading || uploading}
-          />
-
-          <button
-            type="button"
-            className="attach-file-button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={loading || uploading}
-            title="Attach file"
-            aria-label="Attach file"
-          >
-            📎
-          </button>
-
-          <input
-            ref={inputRef}
-            type="text"
-            placeholder="Type your message..."
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-            onKeyDown={handleKeyDown}
-            disabled={loading || uploading}
-          />
-
-          <button
-            onClick={handleSend}
-            disabled={
-              (!input.trim() && !uploadedDocument) ||
-              loading ||
-              uploading
-            }
-          >
-            {loading ? "Sending..." : "Send"}
-          </button>
         </div>
-      </div>
+      </main>
+
+      {sourcesOpen && (
+        <SourcesPanel
+          document={shownDocument}
+          question={shownQuestion}
+          answer={shownAnswer?.content || ""}
+          passages={shownAnswer?.passages || []}
+          webSources={shownAnswer?.sources || []}
+          selectedCitation={selectedCitation}
+          onClose={() => setSourcesOpen(false)}
+        />
+      )}
     </div>
   );
 }
